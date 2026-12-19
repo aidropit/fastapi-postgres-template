@@ -1,0 +1,29 @@
+name: check
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: local, POSTGRES_DB: test }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres -d test" --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgresql://postgres:local@localhost:5432/test
+    steps:
+      - uses: actions/checkout@v7
+      - run: docker build -t app .
+      - run: >-
+          docker run --rm --network host -v "$PWD:/srv" -w /srv -e TEST_DATABASE_URL python:3.14-slim
+          sh -c "pip install -q --require-hashes -r requirements-dev.txt && python -m pytest"
+      # The image itself: migrate, start and save one form on a read-only disk.
+      - run: docker run -d --name app --network host --read-only --tmpfs /tmp --cap-drop ALL -e DATABASE_URL="$TEST_DATABASE_URL" app
+      - run: curl -sS --retry 30 --retry-delay 1 --retry-all-errors -o /dev/null http://localhost:8000/health
+      - run: curl -sS --fail-with-body -d 'name=Test&email=test@example.com&message=Hello' http://localhost:8000/leads
+      - if: failure()
+        run: docker logs app
